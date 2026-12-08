@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>مشاركة كاميرا مباشرة</title>
+<style>
+:root{--bg:#07101f;--card:#0c1830;--text:#e6f0ff;--mute:#8aa0c4;--line:#1d3558;--accent:#2dd4bf;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{margin:0;min-height:100%;background:var(--bg);color:var(--text);font-family:system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:20px 16px}
+h1{font-size:19px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:14px 0}
+.linkbox{display:flex;gap:8px;align-items:center;background:#07101f;border:1px solid var(--line);border-radius:10px;padding:8px}
+.linkbox input{flex:1;background:none;border:0;color:var(--text);font:13px monospace}
+button{font:inherit;background:var(--accent);color:#04201c;border:0;border-radius:10px;padding:10px 16px;font-weight:700;cursor:pointer}
+button.secondary{background:#16294d;color:var(--text)}
+button.stop{background:#f43f5e;color:#fff}
+.status{color:var(--mute);font-size:14px;margin-top:8px}
+video{width:100%;border-radius:10px;background:#000;display:block;margin-top:10px}
+.bar{position:fixed;top:0;inset-inline:0;background:#7f1d2d;color:#fff;text-align:center;padding:8px;font-size:14px}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+const app = document.getElementById('app');
+const qs = new URLSearchParams(location.search);
+const STUN = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+const randomRoom = () => Math.random().toString(36).slice(2, 10);
+
+async function post(room, role, obj) {
+  await fetch(`/api/signal?room=${room}&role=${role}`, { method: 'POST', body: JSON.stringify(obj) }).catch(() => {});
+}
+async function poll(room, role) {
+  try { const r = await fetch(`/api/signal?room=${room}&role=${role}`); return await r.json(); } catch { return []; }
+}
+
+function viewerMode() {
+  const room = randomRoom();
+  const link = `${location.origin}/share.html?room=${room}&role=cam`;
+  app.innerHTML = `
+    <h1>مشاركة كاميرا مباشرة</h1>
+    <div class="card">
+      <p>ابعت الرابط ده للشخص اللي عايز تشوف كاميرته. لما يفتحه ويوافق، الفيديو يظهر هنا تلقائيًا.</p>
+      <div class="linkbox"><input id="lk" readonly value="${link}"><button id="cp">نسخ</button></div>
+      <button id="sh" class="secondary" style="margin-top:8px">مشاركة الرابط</button>
+      <p class="status" id="st">في انتظار الطرف التاني...</p>
+      <video id="v" autoplay playsinline></video>
+    </div>`;
+  document.getElementById('cp').onclick = () => navigator.clipboard?.writeText(link).catch(() => {});
+  document.getElementById('sh').onclick = () => navigator.share ? navigator.share({ title: 'كاميرا مباشرة', url: link }).catch(() => {}) : navigator.clipboard?.writeText(link);
+  const pc = new RTCPeerConnection(STUN);
+  pc.ontrack = e => { document.getElementById('v').srcObject = e.streams[0]; document.getElementById('st').textContent = 'البث شغال الآن'; };
+  pc.onicecandidate = e => { if (e.candidate) post(room, 'view', { type: 'candidate', candidate: e.candidate }); };
+  (async function loop() {
+    for (;;) {
+      const msgs = await poll(room, 'view');
+      for (const m of msgs) {
+        if (m.type === 'offer') {
+          await pc.setRemoteDescription(m);
+          const ans = await pc.createAnswer();
+          await pc.setLocalDescription(ans);
+          post(room, 'view', { type: 'answer', sdp: ans.sdp });
+        } else if (m.type === 'candidate') {
+          pc.addIceCandidate(m.candidate).catch(() => {});
+        }
+      }
+      await new Promise(r => setTimeout(r, 1200));
+    }
+  })();
+}
+
+function camMode(room) {
+  app.innerHTML = `
+    <h1>مشاركة كاميرا مباشرة</h1>
+    <div class="card">
+      <p>شخص طلب يشوف كاميرتك مباشرة. ما حدش يقدر يفتحها غصب عنك؛ لازم تدوس الزر وتوافق على إذن الكاميرا.</p>
+      <button id="go">ابدأ المشاركة</button>
+      <p class="status" id="st"></p>
+    </div>`;
+  document.getElementById('go').onclick = async () => {
+    const st = document.getElementById('st');
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false }); }
+    catch { st.textContent = 'ما قدرناش نفتح الكاميرا. تأكد من إذن الكاميرا للمتصفح.'; return; }
+    document.body.insertAdjacentHTML('afterbegin', '<div class="bar">الكاميرا شغالة وبتتبث الآن</div>');
+    app.querySelector('.card').innerHTML = '<p>البث شغال. اقفل الصفحة دي عشان توقفه فورًا.</p><button class="stop" id="stop">إيقاف المشاركة</button>';
+    document.getElementById('stop').onclick = () => { stream.getTracks().forEach(t => t.stop()); location.reload(); };
+    const pc = new RTCPeerConnection(STUN);
+    stream.getTracks().forEach(t => pc.addTrack(t, stream));
+    pc.onicecandidate = e => { if (e.candidate) post(room, 'cam', { type: 'candidate', candidate: e.candidate }); };
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    post(room, 'cam', { type: 'offer', sdp: offer.sdp });
+    for (;;) {
+      const msgs = await poll(room, 'cam');
+      for (const m of msgs) {
+        if (m.type === 'answer') await pc.setRemoteDescription(m);
+        else if (m.type === 'candidate') pc.addIceCandidate(m.candidate).catch(() => {});
+      }
+      await new Promise(r => setTimeout(r, 1200));
+    }
+  };
+}
+
+const room = qs.get('room');
+if (room && qs.get('role') === 'cam') camMode(room); else viewerMode();
+</script>
+</body>
+</html>
