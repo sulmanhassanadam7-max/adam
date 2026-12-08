@@ -22,6 +22,7 @@ html,body,#map{height:100%;margin:0;background:#050b18;font-family:system-ui,san
 .bar button{border-radius:999px;padding:8px 14px;cursor:pointer}
 .bar button[aria-pressed="false"]{opacity:.45}
 .pop{width:260px}.pop img,.pop iframe{width:100%;height:150px;border:0;border-radius:8px;object-fit:cover;display:block;margin:6px 0}
+.pop button{margin-top:4px;padding:6px 10px;background:#0b6b5f;color:#fff;border:0;border-radius:8px;font:inherit;cursor:pointer}
 </style>
 </head>
 <body>
@@ -37,6 +38,7 @@ html,body,#map{height:100%;margin:0;background:#050b18;font-family:system-ui,san
   <button data-l="plane" aria-pressed="true">طائرات</button>
   <button data-l="ship" aria-pressed="true">سفن</button>
   <button id="base">قمر صناعي</button>
+  <button id="share">مشاركة</button>
 </div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
@@ -72,18 +74,18 @@ async function search(v) {
   } catch (e) { status('تعذر البحث: ' + e.message); }
 }
 $('sf').onsubmit = e => { e.preventDefault(); const f = $('res').firstChild; if (f) f.click(); };
-async function goCity(c) {
+async function goCity(c, zoom = 11, radius = 40) {
   $('res').hidden = true; $('q').value = c.name;
-  map.flyTo([c.lat, c.lon], 11);
+  map.flyTo([c.lat, c.lon], zoom);
   status('بدور على كاميرات في ' + c.name + '…');
   try {
-    const list = await getJSON(`/api/webcams?lat=${c.lat}&lon=${c.lon}&radius=40`);
+    const list = await getJSON(`/api/webcams?lat=${c.lat}&lon=${c.lon}&radius=${radius}`);
     layers.cam.clearLayers();
     list.filter(w => w.lat != null && w.lon != null).forEach(w => {
       const embed = safeUrl(w.embed), page = safeUrl(w.page), thumb = safeUrl(w.thumb);
       const media = embed ? `<iframe src="${esc(embed)}" allowfullscreen loading="lazy"></iframe>` : thumb ? `<img src="${esc(thumb)}" alt="">` : '';
       const link = page ? `<a href="${esc(page)}" target="_blank" rel="noopener">فتح صفحة الكاميرا</a>` : '';
-      L.circleMarker([w.lat, w.lon], { radius: 7, color: '#f59e0b', fillOpacity: .9 }).bindPopup(`<div class="pop"><b>${esc(w.title)}</b>${media}${link}</div>`).addTo(layers.cam);
+      L.circleMarker([w.lat, w.lon], { radius: 7, color: '#f59e0b', fillOpacity: .9 }).bindPopup(`<div class="pop"><b>${esc(w.title)}</b>${media}${link}<br><button data-share="${w.lat},${w.lon}" data-title="${esc(w.title)}">مشاركة هذه الكاميرا</button></div>`).addTo(layers.cam);
     });
     $('nc').textContent = list.length;
     status(list.length ? `لقيت ${list.length} كاميرا حوالين ${c.name}` : `مفيش كاميرات مسجلة حوالين ${c.name}. جرب مدينة قريبة أو ضيف كاميرا في cameras.json`);
@@ -96,6 +98,19 @@ fetch('/regions.json').then(r => r.json()).then(g => {
     cities.forEach(c => { const b = document.createElement('button'); b.textContent = c.name; b.onclick = () => goCity(c); rg.append(b); });
   }
 }).catch(() => {});
+
+// ---- مشاركة ----
+function shareView(lat, lon, z, title) {
+  const url = location.origin + '/#' + [Number(lat).toFixed(4), Number(lon).toFixed(4), Math.round(z)].join(',');
+  const text = title ? 'شوف الكاميرا دي مباشرة: ' + title : 'شوف خريطة أرغوس المباشرة';
+  if (navigator.share) { navigator.share({ title: 'أرغوس', text, url }).catch(() => {}); return; }
+  window.open('https://wa.me/?text=' + encodeURIComponent(text + ' ' + url), '_blank', 'noopener');
+}
+$('share').onclick = () => { const c = map.getCenter(); shareView(c.lat, c.lng, map.getZoom(), ''); };
+map.on('popupopen', e => {
+  const b = e.popup.getElement().querySelector('[data-share]');
+  if (b) b.onclick = () => { const [la, lo] = b.dataset.share.split(','); shareView(la, lo, 16, b.dataset.title); };
+});
 
 // ---- طائرات وسفن ----
 const bbox = () => { const b = map.getBounds(); return [b.getSouth(), Math.max(-180, b.getWest()), b.getNorth(), Math.min(180, b.getEast())].map(n => n.toFixed(2)).join(','); };
@@ -112,10 +127,12 @@ fetch('/api/cameras').then(r => r.json()).then(cams => {
   $('nc').textContent = cams.length;
   cams.forEach(c => {
     const e = safeUrl(c.embed);
-    L.circleMarker([c.lat, c.lon], { radius: 6, color: '#fb7185', fillOpacity: .9 }).bindPopup(e ? `<div class="pop"><b>${esc(c.name)}</b><iframe src="${esc(e)}" allowfullscreen loading="lazy"></iframe></div>` : `<b>${esc(c.name)}</b><br>لسه مفيش رابط بث`).addTo(layers.cam);
+    L.circleMarker([c.lat, c.lon], { radius: 6, color: '#fb7185', fillOpacity: .9 }).bindPopup(e ? `<div class="pop"><b>${esc(c.name)}</b><iframe src="${esc(e)}" allowfullscreen loading="lazy"></iframe><button data-share="${c.lat},${c.lon}" data-title="${esc(c.name)}">مشاركة</button></div>` : `<div class="pop"><b>${esc(c.name)}</b><br>لسه مفيش رابط بث<br><button data-share="${c.lat},${c.lon}" data-title="${esc(c.name)}">مشاركة</button></div>`).addTo(layers.cam);
   });
 });
 refresh(); setInterval(refresh, 15000); map.on('moveend', refresh);
+const hm = location.hash.match(/^#(-?[\d.]+),(-?[\d.]+),(\d+)/);
+if (hm) goCity({ name: '', lat: +hm[1], lon: +hm[2] }, +hm[3], 10);
 </script>
 </body>
 </html>
