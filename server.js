@@ -106,7 +106,7 @@ http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://x');
   try {
     const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
-    if (u.pathname.startsWith('/api/') && limited(ip)) return send(res, 429, { error: 'طلبات كتير، جرب بعد دقيقة' });
+    if (u.pathname === '/api/webcams' && limited(ip)) return send(res, 429, { error: 'طلبات كتير، جرب بعد دقيقة' });
     if (u.pathname === '/health') return send(res, 200, { ok: true, ships: ships.size });
     if (u.pathname === '/api/geocode') {
       const q = (u.searchParams.get('q') || '').trim();
