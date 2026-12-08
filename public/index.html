@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>أرغوس</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+html,body,#map{height:100%;margin:0;background:#050b18;font-family:system-ui,sans-serif}
+.chip,.bar button,.rg button{background:#0c1830;color:#e6f0ff;border:1px solid #1d3558;border-radius:10px;font:inherit}
+.chip{padding:5px 10px;font-size:13px}
+.hud{position:absolute;z-index:1000;top:10px;inset-inline:10px;display:flex;gap:8px;justify-content:space-between;align-items:flex-start}
+.srch{position:relative;flex:1;max-width:340px;padding:0}
+.srch input{width:100%;box-sizing:border-box;background:none;border:0;color:inherit;font:inherit;padding:8px 10px;outline-offset:2px}
+.srch ul{position:absolute;top:100%;inset-inline:0;margin:4px 0 0;padding:0;list-style:none;background:#0c1830;border:1px solid #1d3558;border-radius:10px;max-height:50vh;overflow:auto}
+.srch li{padding:8px 10px;cursor:pointer}.srch li:hover,.srch li:focus{background:#16294d;outline:0}
+.rg{position:absolute;z-index:1000;top:58px;inset-inline:10px;display:flex;gap:6px;overflow-x:auto;padding-bottom:4px}
+.rg button{padding:4px 10px;font-size:12px;white-space:nowrap;cursor:pointer}
+.rg .grp{color:#7f97bd;font-size:12px;align-self:center;white-space:nowrap}
+#st{position:absolute;z-index:1000;bottom:64px;inset-inline:0;text-align:center;font-size:12px;color:#e6f0ff;pointer-events:none}
+.bar{position:absolute;z-index:1000;bottom:14px;inset-inline:0;display:flex;gap:8px;justify-content:center}
+.bar button{border-radius:999px;padding:8px 14px;cursor:pointer}
+.bar button[aria-pressed="false"]{opacity:.45}
+.pop{width:260px}.pop img,.pop iframe{width:100%;height:150px;border:0;border-radius:8px;object-fit:cover;display:block;margin:6px 0}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="hud">
+  <form id="sf" class="chip srch" autocomplete="off"><input id="q" placeholder="ابحث عن أي مدينة في العالم" aria-label="بحث عن مدينة"><ul id="res" hidden></ul></form>
+  <div class="chip"><span id="nc">0</span> كاميرا · <span id="np">0</span> طائرة · <span id="ns">0</span> سفينة</div>
+</div>
+<div class="rg" id="rg"></div>
+<div id="st"></div>
+<div class="bar">
+  <button data-l="cam" aria-pressed="true">كاميرات</button>
+  <button data-l="plane" aria-pressed="true">طائرات</button>
+  <button data-l="ship" aria-pressed="true">سفن</button>
+  <button id="base">قمر صناعي</button>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const safeUrl = u => /^https:\/\//.test(u || '') ? u : '';
+const getJSON = async u => { const r = await fetch(u); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.status); return j; };
+const status = t => { $('st').textContent = t; };
+
+const map = L.map('map', { preferCanvas: true, worldCopyJump: true }).setView([28, 15], 4);
+const dark = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { attribution: '© OpenStreetMap © CARTO', maxZoom: 19 });
+const sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { attribution: 'Esri, Maxar, Earthstar Geographics', maxZoom: 19 });
+dark.addTo(map);
+let useSat = false;
+$('base').onclick = () => { useSat = !useSat; (useSat ? dark : sat).remove(); (useSat ? sat : dark).addTo(map).bringToBack(); $('base').textContent = useSat ? 'خريطة داكنة' : 'قمر صناعي'; };
+
+const layers = { cam: L.layerGroup().addTo(map), plane: L.layerGroup().addTo(map), ship: L.layerGroup().addTo(map) };
+document.querySelectorAll('.bar button[data-l]').forEach(b => b.onclick = () => {
+  const l = b.dataset.l, on = b.getAttribute('aria-pressed') !== 'true';
+  b.setAttribute('aria-pressed', on); on ? layers[l].addTo(map) : layers[l].remove(); if (on) refresh();
+});
+
+// ---- بحث المدن والكاميرات ----
+let timer;
+$('q').oninput = () => { clearTimeout(timer); const v = $('q').value.trim(); if (v.length < 2) { $('res').hidden = true; return; } timer = setTimeout(() => search(v), 350); };
+async function search(v) {
+  try {
+    const r = await getJSON('/api/geocode?q=' + encodeURIComponent(v)), ul = $('res');
+    ul.innerHTML = '';
+    r.forEach(c => { const li = document.createElement('li'); li.tabIndex = 0; li.textContent = [c.name, c.admin, c.country].filter(Boolean).join('، '); li.onclick = () => goCity(c); li.onkeydown = e => e.key === 'Enter' && goCity(c); ul.append(li); });
+    ul.hidden = !r.length;
+    if (!r.length) status('مفيش مدينة بالاسم ده');
+  } catch (e) { status('تعذر البحث: ' + e.message); }
+}
+$('sf').onsubmit = e => { e.preventDefault(); const f = $('res').firstChild; if (f) f.click(); };
+async function goCity(c) {
+  $('res').hidden = true; $('q').value = c.name;
+  map.flyTo([c.lat, c.lon], 11);
+  status('بدور على كاميرات في ' + c.name + '…');
+  try {
+    const list = await getJSON(`/api/webcams?lat=${c.lat}&lon=${c.lon}&radius=40`);
+    layers.cam.clearLayers();
+    list.filter(w => w.lat != null && w.lon != null).forEach(w => {
+      const embed = safeUrl(w.embed), page = safeUrl(w.page), thumb = safeUrl(w.thumb);
+      const media = embed ? `<iframe src="${esc(embed)}" allowfullscreen loading="lazy"></iframe>` : thumb ? `<img src="${esc(thumb)}" alt="">` : '';
+      const link = page ? `<a href="${esc(page)}" target="_blank" rel="noopener">فتح صفحة الكاميرا</a>` : '';
+      L.circleMarker([w.lat, w.lon], { radius: 7, color: '#f59e0b', fillOpacity: .9 }).bindPopup(`<div class="pop"><b>${esc(w.title)}</b>${media}${link}</div>`).addTo(layers.cam);
+    });
+    $('nc').textContent = list.length;
+    status(list.length ? `لقيت ${list.length} كاميرا حوالين ${c.name}` : `مفيش كاميرات مسجلة حوالين ${c.name}. جرب مدينة قريبة أو ضيف كاميرا في cameras.json`);
+  } catch (e) { status('تعذر جلب الكاميرات: ' + e.message); }
+}
+fetch('/regions.json').then(r => r.json()).then(g => {
+  const rg = $('rg');
+  for (const [name, cities] of Object.entries(g)) {
+    const s = document.createElement('span'); s.className = 'grp'; s.textContent = name; rg.append(s);
+    cities.forEach(c => { const b = document.createElement('button'); b.textContent = c.name; b.onclick = () => goCity(c); rg.append(b); });
+  }
+}).catch(() => {});
+
+// ---- طائرات وسفن ----
+const bbox = () => { const b = map.getBounds(); return [b.getSouth(), Math.max(-180, b.getWest()), b.getNorth(), Math.min(180, b.getEast())].map(n => n.toFixed(2)).join(','); };
+function plot(group, items, color, label) {
+  group.clearLayers();
+  items.forEach(i => L.circleMarker([i.lat, i.lon], { radius: 2.5, color, weight: 1, fillOpacity: .9 }).bindTooltip(esc(label(i))).addTo(group));
+}
+async function refresh() {
+  const b = bbox();
+  if (map.hasLayer(layers.plane)) getJSON('/api/planes?bbox=' + b).then(d => { plot(layers.plane, d, '#38bdf8', i => i.call || i.id); $('np').textContent = d.length; }).catch(() => {});
+  if (map.hasLayer(layers.ship)) getJSON('/api/ships?bbox=' + b).then(d => { plot(layers.ship, d, '#2dd4bf', i => i.name || String(i.id)); $('ns').textContent = d.length; }).catch(() => {});
+}
+fetch('/api/cameras').then(r => r.json()).then(cams => {
+  $('nc').textContent = cams.length;
+  cams.forEach(c => {
+    const e = safeUrl(c.embed);
+    L.circleMarker([c.lat, c.lon], { radius: 6, color: '#fb7185', fillOpacity: .9 }).bindPopup(e ? `<div class="pop"><b>${esc(c.name)}</b><iframe src="${esc(e)}" allowfullscreen loading="lazy"></iframe></div>` : `<b>${esc(c.name)}</b><br>لسه مفيش رابط بث`).addTo(layers.cam);
+  });
+});
+refresh(); setInterval(refresh, 15000); map.on('moveend', refresh);
+</script>
+</body>
+</html>
